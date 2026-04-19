@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>План здания</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <style>
+    html, body { height:100%; margin:0; background:#fff; font-family:system-ui, Arial, sans-serif }
+    #topbar{ position:fixed; inset:0 0 auto 0; height:48px; display:flex; gap:12px; align-items:center;
+             padding:0 12px; background:#fff; border-bottom:1px solid #e5e7eb; z-index:10000 }
+    #map{ position:fixed; inset:48px 0 0 0; background:#fff }
+    .room-label{ background:transparent; border:none; box-shadow:none; color:#222; font-weight:600; font-size:12px; line-height:1;
+                 text-shadow:0 1px 2px #fff, 0 0 3px #fff; pointer-events:none }
+    .leaflet-interactive{ cursor:pointer }
+
+    /* Модалка */
+    #modal{ display:none; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:9999 }
+    #modalCard{ max-width:560px; margin:10vh auto; background:#fff; border-radius:12px; padding:16px; box-shadow:0 10px 30px rgba(0,0,0,.25) }
+    #modalHdr{ display:flex; justify-content:space-between; align-items:center; gap:8px }
+    #modalClose{ border:0; background:#eee; padding:6px 10px; border-radius:8px; cursor:pointer }
+    .row{ display:flex; justify-content:space-between; gap:12px; font:14px/1.5 system-ui }
+    .row > div:first-child{ color:#666 } .row > div:last-child{ font-weight:600 }
+
+    /* Логин */
+    #login{ position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:#f8fafc }
+    #loginCard{ width:360px; background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:20px;
+                box-shadow:0 10px 30px rgba(0,0,0,.08) }
+    #loginCard h2{ margin:0 0 12px 0; font-size:18px }
+    .field{ display:flex; flex-direction:column; gap:6px; margin-bottom:10px }
+    .field input{ padding:10px 12px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px }
+    .btn{ padding:10px 12px; border-radius:10px; border:0; background:#2563eb; color:#fff; cursor:pointer; font-weight:600 }
+    .btn:disabled{ opacity:.6; cursor:not-allowed }
+    .msg{ color:#b91c1c; font-size:13px; min-height:18px }
+    .select{ padding:8px 10px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px }
+    .spacer{ flex:1 }
+
+    /* Легенда */
+    .legend { background:#fff; border:1px solid #ddd; border-radius:8px; padding:8px 10px; font:13px/1.3 system-ui; }
+    .legend .item { display:flex; align-items:center; gap:8px; margin:4px 0; }
+    .legend .swatch { width:14px; height:14px; border-radius:50%; display:inline-block; border:2px solid #fff; box-shadow:0 0 0 1px rgba(0,0,0,.15); }
+    .legend .line { width:18px; height:0; border-top:4px solid #000; border-radius:2px; box-shadow:0 0 0 1px rgba(0,0,0,.08); }
+  </style>
+</head>
+<body>
+  <!-- Топбар -->
+  <div id="topbar" style="display:none">
+    <div style="font-weight:700">План здания</div>
+    <label>Этаж:
+      <select id="floorSel" class="select">
+        <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+        <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+        <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+      </select>
+    </label>
+    <div class="spacer"></div>
+    <button id="logoutBtn" class="btn" style="background:#0f172a">Выйти</button>
+  </div>
+
+  <!-- Карта -->
+  <div id="map"></div>
+
+  <!-- Модалка -->
+  <div id="modal">
+    <div id="modalCard">
+      <div id="modalHdr">
+        <h3 id="modalTitle" style="margin:0; font:600 16px/1.2 system-ui"></h3>
+        <button id="modalClose">×</button>
+      </div>
+      <div id="modalBody" style="margin-top:10px; font:14px/1.4 system-ui"></div>
+    </div>
+  </div>
+
+  <!-- Логин -->
+  <div id="login">
+    <div id="loginCard">
+      <h2>Вход</h2>
+      <div class="field"><label>Логин</label><input id="loginUser" autocomplete="username" placeholder="admin" /></div>
+      <div class="field"><label>Пароль</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="admin" /></div>
+      <div class="msg" id="loginMsg"></div>
+      <button class="btn" id="loginBtn">Войти</button>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // ===== Авторизация
+    const loginView = document.getElementById('login');
+    const topbar = document.getElementById('topbar');
+    const loginBtn = document.getElementById('loginBtn');
+    const loginMsg = document.getElementById('loginMsg');
+    const loginUser = document.getElementById('loginUser');
+    const loginPass = document.getElementById('loginPass');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const floorSel  = document.getElementById('floorSel');
+
+    function showAppUI(show){
+      topbar.style.display = show ? 'flex' : 'none';
+      document.getElementById('map').style.display = show ? 'block' : 'none';
+      loginView.style.display = show ? 'none' : 'flex';
+    }
+    function isAuthed(){ return localStorage.getItem('auth') === '1'; }
+
+    async function apiLogin(login, password){
+      const r = await fetch('/SystemMonitoringDormitory/api/login.php', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({login, password})
+      });
+      const txt = await r.text();
+      let data;
+      try { data = JSON.parse(txt); } catch { throw new Error('HTTP '+r.status+'; not json: '+txt.slice(0,120)); }
+      if (!r.ok || !data.ok) {
+        const err = data?.error || ('HTTP '+r.status);
+        const stage = data?.stage ? ' ('+data.stage+')' : '';
+        throw new Error(err + stage);
+      }
+      return data;
+    }
+    async function doLogin(){
+      loginMsg.textContent = '';
+      try{
+        const data = await apiLogin(loginUser.value.trim(), loginPass.value);
+        localStorage.setItem('auth','1');
+        localStorage.setItem('user_login', data.user?.login || '');
+        showAppUI(true);
+        initMapOnce();
+        loadFloor(Number(floorSel.value)||1);
+      }catch(e){
+        loginMsg.textContent = e.message;
+      }
+    }
+    function logout(){ localStorage.removeItem('auth'); localStorage.removeItem('user_login'); location.reload(); }
+    loginBtn.onclick = doLogin; logoutBtn.onclick = logout;
+    if (isAuthed()) showAppUI(true); else showAppUI(false);
+
+    // ===== Модалка
+    const modal = document.getElementById('modal');
+    const modalBody = document.getElementById('modalBody');
+    const modalTitle = document.getElementById('modalTitle');
+    document.getElementById('modalClose').onclick = () => modal.style.display='none';
+    modal.onclick = e => { if (e.target === modal) modal.style.display='none'; };
+    const row = (k,v) => `<div class="row"><div>${k}</div><div>${v ?? '-'}</div></div>`;
+
+    // Комната (GeoJSON)
+    function openRoomModal(p={}){
+      modalTitle.textContent = p.room_code ? `Помещение: ${p.room_code}` : 'Помещение';
+      const rows = [];
+      rows.push(row('ID', p.fid ?? '-'));
+      rows.push(row('Наименование', p.room_code ?? p.title ?? '-'));
+      rows.push(row('Этаж', p.floor ?? floorSel.value));
+      rows.push(row('Тип', p.room_type ?? '-'));
+      modalBody.innerHTML = rows.join('');
+      modal.style.display='block';
+    }
+
+    // Розетка (API)
+    const outletCache = new Map();
+    async function openOutletModal(fid){
+      modalTitle.textContent = 'Розетка';
+      modalBody.textContent = 'Загрузка…';
+      modal.style.display = 'block';
+      try{
+        let data = outletCache.get(fid);
+        if (!data){
+          const r = await fetch('/SystemMonitoringDormitory/api/outlet.php?fid=' + encodeURIComponent(fid), { cache:'no-store' });
+          const txt = await r.text();
+          try { data = JSON.parse(txt); } catch { throw new Error('API вернул не JSON: ' + txt.slice(0,120)); }
+          if (data.error) throw new Error(data.error);
+          outletCache.set(fid, data);
+        }
+        modalTitle.textContent = data.label ? `Розетка: ${data.label}` : 'Розетка';
+        modalBody.innerHTML = [
+          row('FID', data.fid),
+          row('Тип', data.type),
+          row('MAC', data.mac),
+          row('Статус', data.status),
+          row('Коммутатор', [data.switch_name, data.switch_port].filter(Boolean).join(' / ')),
+          row('VLAN', data.vlan),
+          row('Установлена', data.installed_at),
+          data.notes ? `<div style="margin-top:8px;color:#444">${data.notes}</div>` : '',
+          `<div style="margin-top:8px;color:#999;font-size:12px">Обновлено: ${data.updated_at ?? '-'}</div>`
+        ].join('');
+      }catch(e){
+        modalBody.innerHTML = `<div style="color:#b00">Ошибка: ${e.message}</div>`;
+      }
+    }
+
+    // AP (API)
+    async function openApModal(id){
+      modalTitle.textContent = 'Точка доступа';
+      modalBody.textContent = 'Загрузка…';
+      modal.style.display = 'block';
+      try{
+        const r = await fetch('/SystemMonitoringDormitory/api/ap.php?id=' + encodeURIComponent(id), { cache:'no-store' });
+        const txt = await r.text();
+        let d; try { d = JSON.parse(txt); } catch { throw new Error('API вернул не JSON: ' + txt.slice(0,120)); }
+        if (!d.ok) throw new Error(d.error || 'Ошибка');
+        modalTitle.textContent = d.label ? `AP: ${d.label}` : 'Точка доступа';
+        modalBody.innerHTML = [
+          row('ID', d.id),
+          row('Этаж', d.floor),
+          row('Статус', d.status),
+          row('Модель', d.model),
+          row('MAC', d.mac),
+          row('IP', d.ip),
+          row('SSID', d.ssid),
+          row('Channel', d.channel),
+          row('VLAN', d.vlan),
+          row('Шкаф', d.rack_name ? `${d.rack_name} (#${d.rack_id})` : d.rack_id),
+          d.notes ? `<div style="margin-top:8px;color:#444">${d.notes}</div>` : ''
+        ].join('');
+      }catch(e){
+        modalBody.innerHTML = `<div style="color:#b00">Ошибка: ${e.message}</div>`;
+      }
+    }
+
+    // Кабель (API)
+    async function openCableModal(id){
+      modalTitle.textContent = 'Кабель';
+      modalBody.textContent = 'Загрузка…';
+      modal.style.display = 'block';
+      try{
+        const r = await fetch('/SystemMonitoringDormitory/api/cable.php?id=' + encodeURIComponent(id), { cache:'no-store' });
+        const txt = await r.text();
+        let d; try { d = JSON.parse(txt); } catch { throw new Error('API вернул не JSON: ' + txt.slice(0,120)); }
+        if (!d.ok) throw new Error(d.error || 'Ошибка');
+        modalTitle.textContent = d.label ? `Кабель: ${d.label}` : 'Кабель';
+        modalBody.innerHTML = [
+          row('ID', d.id),
+          row('Этаж', d.floor),
+          row('Статус', d.status),
+          row('Тип/категория', [d.media, d.category].filter(Boolean).join(' / ')),
+          row('Длина, м', d.length_m),
+          row('AP', d.ap_label ? `${d.ap_label} (#${d.ap_id})` : d.ap_id),
+          row('Шкаф', d.rack_name ? `${d.rack_name} (#${d.rack_id})` : d.rack_id),
+          d.notes ? `<div style="margin-top:8px;color:#444">${d.notes}</div>` : ''
+        ].join('');
+      }catch(e){
+        modalBody.innerHTML = `<div style="color:#b00">Ошибка: ${e.message}</div>`;
+      }
+    }
+
+    // Шкаф (API с фолбэком)
+    async function openRackModal(id, props){
+      modalTitle.textContent = 'Шкаф';
+      modalBody.textContent = 'Загрузка…';
+      modal.style.display = 'block';
+      try{
+        const r = await fetch('/SystemMonitoringDormitory/api/rack.php?id=' + encodeURIComponent(id), { cache:'no-store' });
+        const txt = await r.text();
+        let d; d = JSON.parse(txt);
+        if (!d.ok) throw new Error(d.error || 'Ошибка');
+        modalTitle.textContent = d.name ? `Шкаф: ${d.name}` : 'Шкаф';
+        modalBody.innerHTML = [
+          row('ID', d.id),
+          row('Этаж', d.floor),
+          row('Комната', d.room_code),
+          d.notes ? `<div style="margin-top:8px;color:#444">${d.notes}</div>` : ''
+        ].join('');
+      }catch(e){
+        // если API недоступен — покажем, что есть в GeoJSON
+        modalTitle.textContent = 'Шкаф';
+        modalBody.innerHTML = [
+          row('ID', id),
+          row('Этаж', props?.floor ?? '-'),
+          row('Комната', props?.room_code ?? '-')
+        ].join('') + `<div style="margin-top:8px;color:#b00">Нет данных API (${e.message})</div>`;
+      }
+    }
+
+    // ===== Карта/слои
+    let map, roomsLayer, wallsLayer, polysLayer, outletsLayer, apsLayer, cablesLayer, racksLayer, groupLayer, inited=false;
+
+    const COLORS = {
+      roomFill:'#3F6B49', roomStroke:'#264A33',
+      wallLine:'#C7A356',
+      polyEdge:'#4B332C', polyFill:'#5A3F35',
+      hoverEdge:'#D49017', hoverFill:'#FFE28A',
+      outlet:'#1e88e5', outletOff:'#b0bec5',          // голубой
+      ap:'#2e7d32', apOff:'#9ccc65',                 // зелёный
+      rack:'#d32f2f',                                // красный
+      cable:'#000000', cableHover:'#333333'          // чёрный
+    };
+    const styleRooms      = { pane:'roomsPane', weight:1.4, color:COLORS.roomStroke, fillColor:COLORS.roomFill, fillOpacity:0.78, lineJoin:'round' };
+    const styleRoomsHover = { pane:'roomsPane', weight:2.0, color:COLORS.hoverEdge,  fillColor:COLORS.hoverFill, fillOpacity:0.55, lineJoin:'round' };
+    const styleWalls      = { pane:'wallsPane', weight:2.2, color:COLORS.wallLine, opacity:0.98, lineCap:'round', lineJoin:'round' };
+    const stylePolygons   = { pane:'polysPane', weight:1.6, color:COLORS.polyEdge, fillColor:COLORS.polyFill, fillOpacity:0.35, lineJoin:'round' };
+    const styleCable      = { pane:'cablesPane', weight: 2,   color:COLORS.cable,    opacity:0.98, lineCap:'round' };
+
+    function onEachRoom(feature, layer){
+      layer.setStyle(styleRooms);
+      const p = feature.properties || {};
+      const labelText = p.room_code ?? p.name ?? '';
+      if (labelText){
+        layer.bindTooltip(String(labelText), { permanent:true, direction:'center', className:'room-label', opacity:0.98 }).openTooltip();
+      }
+      layer.on({ mouseover:e=>e.target.setStyle(styleRoomsHover), mouseout:e=>e.target.setStyle(styleRooms) });
+      layer.on('click', ()=> openRoomModal(p));
+    }
+
+    function looksLike3857(geo){
+      try{ let c = geo.features?.[0]?.geometry?.coordinates; if(!c) return false; while (Array.isArray(c[0])) c = c[0]; const [x,y]=c; return Math.abs(x)>180||Math.abs(y)>90; }
+      catch{ return false; }
+    }
+    function mercatorToLatLng(coords){
+      const ll = L.CRS.EPSG3857.unproject(L.point(coords[0], coords[1]));
+      return new L.LatLng(ll.lat, ll.lng);
+    }
+    function geoLayer(geo, opts){
+      const o = { ...opts }; if (looksLike3857(geo)) o.coordsToLatLng = mercatorToLatLng; return L.geoJSON(geo, o);
+    }
+    async function loadJSON(url){
+      const r = await fetch(url + '?v=' + Date.now());
+      if (!r.ok){ if (r.status===404) return null; const t=await r.text().catch(()=> ''); throw new Error(`${url} → HTTP ${r.status}. ${t.slice(0,120)}`); }
+      return r.json();
+    }
+
+    function initMapOnce(){
+      if (inited) return; inited = true;
+      map = L.map('map', { zoomControl:true, attributionControl:false, scrollWheelZoom:true });
+
+      // порядок рендеринга через pane
+      map.createPane('roomsPane');   map.getPane('roomsPane').style.zIndex = 200;
+      map.createPane('wallsPane');   map.getPane('wallsPane').style.zIndex = 300;
+      map.createPane('polysPane');   map.getPane('polysPane').style.zIndex = 400;
+      map.createPane('cablesPane');  map.getPane('cablesPane').style.zIndex = 620;  // линии
+      map.createPane('outletsPane'); map.getPane('outletsPane').style.zIndex = 650;  // розетки
+      map.createPane('apsPane');     map.getPane('apsPane').style.zIndex = 660;      // AP
+      map.createPane('racksPane');   map.getPane('racksPane').style.zIndex = 670;    // шкафы (самый верх)
+
+      // Легенда
+      const legend = L.control({ position: 'bottomright' });
+      legend.onAdd = function () {
+        const div = L.DomUtil.create('div', 'legend');
+        div.innerHTML = `
+          <div style="font-weight:600; margin-bottom:4px">Легенда</div>
+          <div class="item"><span class="swatch" style="background:#1e88e5"></span> Розетка</div>
+          <div class="item"><span class="swatch" style="background:#2e7d32"></span> Точка доступа</div>
+          <div class="item"><span class="line"></span> Кабель</div>
+          <div class="item"><span class="swatch" style="background:#d32f2f"></span> Шкаф</div>
+        `;
+        return div;
+      };
+      legend.addTo(map);
+
+      window.addEventListener('load', () => map.invalidateSize());
+      window.addEventListener('resize', () => map.invalidateSize());
+    }
+
+    async function loadFloor(floor){
+      if (!isAuthed()) return;
+      [roomsLayer, wallsLayer, polysLayer, outletsLayer, apsLayer, cablesLayer, racksLayer, groupLayer].forEach(l=> l && map.removeLayer(l));
+
+      const base = `data/floor${floor}_`;
+      const [roomsGeo, wallsGeo, polysGeo, outletsGeo, apsGeo, cablesGeo, racksGeo] = await Promise.all([
+        loadJSON(base+'rooms.geojson'),
+        loadJSON(base+'walls.geojson'),
+        loadJSON(base+'polygons.geojson'),
+        loadJSON(base+'outlets.geojson'),
+        loadJSON(base+'aps.geojson'),
+        loadJSON(base+'cables.geojson'),
+        loadJSON(base+'racks.geojson')
+      ]);
+
+      if (!roomsGeo || !wallsGeo){
+        alert(`Нет данных по этажу ${floor}. Требуются файлы:\n${base}rooms.geojson\n${base}walls.geojson`);
+        return;
+      }
+
+      const layers = [];
+      roomsLayer = geoLayer(roomsGeo, { onEachFeature:onEachRoom }).addTo(map); layers.push(roomsLayer);
+      wallsLayer = geoLayer(wallsGeo, { style:styleWalls }).addTo(map);         layers.push(wallsLayer);
+      if (polysGeo){ polysLayer = geoLayer(polysGeo, { style:stylePolygons }).addTo(map); layers.push(polysLayer); }
+
+      // Кабели — чёрные, потолще
+      if (cablesGeo){
+        cablesLayer = geoLayer(cablesGeo, {
+          style: styleCable,
+          pane: 'cablesPane',
+          onEachFeature: (f, layer) => {
+            const id = f.properties?.id;
+            layer.on('mouseover', () => layer.setStyle({ color: COLORS.cableHover, weight: 6 }));
+            layer.on('mouseout',  () => layer.setStyle(styleCable));
+            layer.on('click', () => {
+              if (typeof id !== 'number' && !/^\d+$/.test(String(id))) { alert('У линии нет корректного id'); return; }
+              openCableModal(id);
+            });
+          }
+        }).addTo(map);
+        layers.push(cablesLayer);
+      }
+
+      // AP — зелёные
+      if (apsGeo){
+        const AP_RADIUS=8, AP_RADIUS_HOVER=11;
+        apsLayer = geoLayer(apsGeo, {
+          pane: 'apsPane',
+          pointToLayer: (f, latlng) => {
+            const st = (f.properties && f.properties.status === 'disabled') ? COLORS.apOff : COLORS.ap;
+            return L.circleMarker(latlng, { radius: AP_RADIUS, weight: 2, color: '#fff', fillColor: st, fillOpacity: 0.95 });
+          },
+          onEachFeature: (f, layer) => {
+            const id = f.properties?.id;
+            layer.on('mouseover', () => layer.setStyle({ radius: AP_RADIUS_HOVER }));
+            layer.on('mouseout',  () => layer.setStyle({ radius: AP_RADIUS }));
+            layer.on('click', () => {
+              if (typeof id !== 'number' && !/^\d+$/.test(String(id))) { alert('У точки нет корректного id'); return; }
+              openApModal(id);
+            });
+          }
+        }).addTo(map);
+        layers.push(apsLayer);
+      }
+
+      // Розетки — голубые (если есть)
+      if (outletsGeo){
+        const OUTLET_RADIUS = 9, OUTLET_RADIUS_HOVER = 12;
+        outletsLayer = geoLayer(outletsGeo, {
+          pane: 'outletsPane',
+          pointToLayer: (f, latlng) => {
+            const st = (f.properties && f.properties.status === 'disabled') ? COLORS.outletOff : COLORS.outlet;
+            return L.circleMarker(latlng, { radius: OUTLET_RADIUS, weight: 2, color: '#fff', fillColor: st, fillOpacity: 0.95 });
+          },
+          onEachFeature: (f, layer) => {
+            const fid = f.properties?.fid;
+            layer.on('mouseover', () => layer.setStyle({ radius: OUTLET_RADIUS_HOVER }));
+            layer.on('mouseout',  () => layer.setStyle({ radius: OUTLET_RADIUS }));
+            layer.on('click', () => {
+              if (typeof fid !== 'number' && !/^\d+$/.test(String(fid))) { alert('У точки отсутствует корректный fid'); return; }
+              openOutletModal(fid);
+            });
+          }
+        }).addTo(map);
+        layers.push(outletsLayer);
+      }
+
+      // Шкафы — красные точки
+      if (racksGeo){
+        const RACK_RADIUS=10, RACK_RADIUS_HOVER=13;
+        racksLayer = geoLayer(racksGeo, {
+          pane: 'racksPane',
+          pointToLayer: (f, latlng) => L.circleMarker(latlng, {
+            radius: RACK_RADIUS, weight: 2, color:'#fff', fillColor: COLORS.rack, fillOpacity: 0.95
+          }),
+          onEachFeature: (f, layer) => {
+            const id = f.properties?.id;
+            const props = f.properties || {};
+            layer.on('mouseover', () => layer.setStyle({ radius: RACK_RADIUS_HOVER }));
+            layer.on('mouseout',  () => layer.setStyle({ radius: RACK_RADIUS }));
+            layer.on('click', () => {
+              if (typeof id !== 'number' && !/^\d+$/.test(String(id))) { alert('У шкафа нет корректного id'); return; }
+              openRackModal(id, props);
+            });
+          }
+        }).addTo(map);
+        layers.push(racksLayer);
+      }
+
+      groupLayer = L.featureGroup(layers).addTo(map);
+      const b = groupLayer.getBounds();
+      if (b.isValid()){
+        map.fitBounds(b, { padding:[20,20] });
+        const padded = b.pad(0.05);
+        map.setMaxBounds(padded);
+        map.options.maxBoundsViscosity = 1.0;
+        map.setMinZoom(map.getZoom());
+        map.setMaxZoom(map.getZoom()+6);
+      } else {
+        map.setView([55.75,37.62],16);
+      }
+    }
+
+    floorSel.addEventListener('change', () => loadFloor(Number(floorSel.value)||1));
+    if (isAuthed()){ initMapOnce(); loadFloor(Number(floorSel.value)||1); }
+  </script>
+</body>
+</html>
